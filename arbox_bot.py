@@ -123,9 +123,17 @@ def find_membership(token, ctx, verbose=False):
     if isinstance(data, dict):
         data = data.get("memberships") or data.get("data") or [data]
     items = [m for m in (data or []) if isinstance(m, dict) and m.get("id")]
-    if verbose and items:
-        log("membership fields:", sorted(items[0].keys()))
-    items.sort(key=lambda m: (bool(m.get("cancelled")), bool(m.get("ended"))))
+    today = datetime.now().date().isoformat()
+
+    def rank(m):  # best first: active, not ended, not out of sessions, latest start
+        end = str(m.get("end") or "9999-12-31")[:10]
+        return (not m.get("active", 1), end < today, m.get("sessions_left") == 0,
+                [-ord(c) for c in str(m.get("start") or "")[:10]])
+    items.sort(key=rank)
+    if items:
+        m = items[0]
+        log(f"{len(items)} membership(s); using one with active={m.get('active')}, "
+            f"start={str(m.get('start'))[:10]}, end={str(m.get('end'))[:10]}, sessions_left={m.get('sessions_left')}")
     return items[0]["id"] if items else None
 
 
