@@ -31,7 +31,7 @@ WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", 
 BURST_SECONDS = 45          # how long to keep trying once the window opens
 STRIKE_OFFSET = 0.25        # fire this many seconds before the window opens
 CATCHUP = int(os.environ.get("ARBOX_CATCHUP", "2400"))   # still book if the window opened up to this many seconds ago
-WAIT_MAX = int(os.environ.get("ARBOX_WAIT_MAX", "540"))  # max seconds a run will sleep for a window
+WAIT_MAX = int(os.environ.get("ARBOX_WAIT_MAX", "960"))  # max seconds a run will sleep for a window
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(HERE, "bookings.json")
 
