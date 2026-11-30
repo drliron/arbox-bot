@@ -13,6 +13,7 @@ Wanted classes live in bookings.json (the Telegram commands edit that file).
 
 API reference: unofficial, reverse-engineered (apiappv2.arboxapp.com).
 """
+import difflib
 import json
 import os
 import re
@@ -175,6 +176,27 @@ HELP = (
 )
 
 
+HE_DAYS = {"ראשון": 6, "שני": 0, "שלישי": 1, "רביעי": 2, "חמישי": 3, "שישי": 4, "שבת": 5}
+
+
+def fuzzy(word, options, cutoff=0.7):
+    m = difflib.get_close_matches(word, options, n=1, cutoff=cutoff)
+    return m[0] if m else None
+
+
+def parse_time(s):
+    """'07:00', '7', '7.30', '7pm' -> (hour, minute) or None."""
+    m = re.fullmatch(r"(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?", s.lower())
+    if not m:
+        return None
+    h, mi, ap = int(m.group(1)), int(m.group(2) or 0), m.group(3)
+    if ap == "pm" and h < 12:
+        h += 12
+    if ap == "am" and h == 12:
+        h = 0
+    return (h, mi) if h <= 23 and mi <= 59 else None
+
+
 def next_date(wd, hh, mm, now, tz):
     for i in range(8):
         d = (now + timedelta(days=i)).date()
@@ -189,22 +211,36 @@ def parse_request(text, now, tz):
     if not parts:
         return None
     cmd, rest = parts[0].lower().lstrip("/").split("@")[0], parts[1:]
+    cmd = fuzzy(cmd, ["book", "cancel", "list", "help", "start"]) or cmd  # forgives typos like "cancle"
     if cmd in ("list", "help", "start"):
         return ("help",) if cmd in ("help", "start") else ("list",)
     if cmd not in ("book", "cancel"):
         return None
-    weekly = bool(rest) and rest[0].lower() == "every"
+    rest = [w for w in rest if w.lower() not in ("on", "at", "יום")]
+    weekly = bool(rest) and (rest[0].lower() in ("weekly",) or fuzzy(rest[0].lower(), ["every"], 0.75) == "every")
     if weekly:
         rest = rest[1:]
+    if len(rest) >= 2 and parse_time(rest[0]) and not parse_time(rest[1]):
+        rest[0], rest[1] = rest[1], rest[0]  # "07:00 thursday" works too
     if len(rest) < 2:
         raise ValueError("I need a day and a time, e.g. book thursday 07:00")
     day, t, name = rest[0].lower(), rest[1], " ".join(rest[2:])
-    m = re.fullmatch(r"(\d{1,2}):(\d{2})", t)
-    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+    parsed = parse_time(t)
+    if not parsed:
         raise ValueError("The time must look like 07:00")
-    hh, mm = int(m.group(1)), int(m.group(2))
+    hh, mm = parsed
     t = f"{hh:02d}:{mm:02d}"
-    wd = next((i for i, w in enumerate(WEEKDAYS) if len(day) >= 3 and w.startswith(day)), None)
+    if day in ("tmrw", "tmr", "tom"):
+        day = "tomorrow"
+    wd = HE_DAYS.get(day)
+    if wd is None:
+        wd = next((i for i, w in enumerate(WEEKDAYS) if len(day) >= 3 and w.startswith(day)), None)
+    if wd is None and not re.fullmatch(r"[\d/\-]+", day):
+        f = fuzzy(day, WEEKDAYS + ["today", "tomorrow"], 0.75)
+        if f in WEEKDAYS:
+            wd = WEEKDAYS.index(f)
+        elif f:
+            day = f
     entry = {"time": t}
     if name:
         entry["name"] = name
@@ -395,6 +431,20 @@ def main(mode):
         return 0
     before = json.dumps(cfg, sort_keys=True)
 
+    days = int(open_h // 24) + 2
+    targets = expand_targets(cfg, now, days)
+    if not targets:
+        log("nothing configured in bookings.json")
+        return 0
+    if mode == "run":  # do not bother Arbox unless some registration window is near
+        def near(tg_):
+            start = datetime.strptime(f"{tg_['date']} {tg_['time']}", "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+            wait = (start - timedelta(hours=open_h) - now).total_seconds()
+            return start > now and (tg_["force"] or -CATCHUP <= wait <= WAIT_MAX)
+        if not any(near(x) for x in targets):
+            log("no registration window nearby, nothing to do")
+            return 0
+
     token = login()
     try:
         ctx = discover(token, cfg.get("gym", ""))
@@ -407,11 +457,6 @@ def main(mode):
         raise SystemExit("Could not find your membership id. Put it in bookings.json as membership_user_id.")
     log("membership id found")
 
-    days = int(open_h // 24) + 2
-    targets = expand_targets(cfg, now, days)
-    if not targets:
-        log("nothing configured in bookings.json")
-        return 0
     d_from = now.date().isoformat()
     d_to = (now + timedelta(days=days + 1)).date().isoformat()
     items = fetch_schedule(token, ctx, d_from, d_to)
@@ -429,8 +474,10 @@ def main(mode):
         if not item:
             if wait <= WAIT_MAX:
                 log(f"{date} {t}: no matching class found")
-                if "weekday" not in entry and wait < -CATCHUP and mode == "run":
-                    notify(f"Arbox: I could not find a class on {date} {t}. Check the time or name.")
+                if "date" in entry and wait < -CATCHUP and mode == "run" and entry in cfg["classes"]:
+                    cfg["classes"].remove(entry)  # tell you once, then drop it
+                    notify(f"❌ I could not find a class on {date} {t}, so I removed the request. "
+                           "Check the time or class name and send it again.")
             continue
         if item.get("user_booked") or item.get("user_in_standby"):
             log(f"{date} {t}: already booked or on the waitlist")
