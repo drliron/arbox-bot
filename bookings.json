@@ -2,10 +2,5 @@
   "timezone": "Asia/Jerusalem",
   "gym": "",
   "open_hours_before": 48,
-  "classes": [
-    {
-      "time": "08:15",
-      "date": "2026-12-18"
-    }
-  ]
+  "classes": []
 }
